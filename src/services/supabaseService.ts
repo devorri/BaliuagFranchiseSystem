@@ -19,7 +19,10 @@ import type {
   Document,
 } from '../types';
 import { FRANCHISE_FEES } from './fees';
-import { hasCompleteRequirements, EXPIRY_REMINDER_DAYS, franchiseExpiryDate } from './applicationRules';
+import {
+  hasCompleteRequirements, EXPIRY_REMINDER_DAYS, franchiseExpiryDate, isActiveApplication,
+  RENEWAL_GRACE_PERIOD_DAYS, FINAL_NOTICE_DAYS, renewalDeadline, MAX_FRANCHISE_SLOTS, countOccupiedSlots,
+} from './applicationRules';
 import { sendSMS, isSMSConfigured, SMSTemplates } from './smsService';
 import { nowISO, todayStr, daysFromToday, daysUntil } from './clock';
 
@@ -568,7 +571,31 @@ export async function updateApplicationStatusAsync(
         ? updated.driverId
         : APPROVED_DRIVER_FALLBACK_ID;
 
-    const existing = (await getFranchisesAsync()).find(item => item.applicationId === id);
+    const allFranchises = await getFranchisesAsync();
+    let existing = allFranchises.find(item => item.applicationId === id);
+
+    if (!existing && updated.type === 'renewal') {
+      // Renewal keeps the SAME franchise slot (same MTOP no.) instead of creating a new one
+      existing = allFranchises.find(item =>
+        item.status !== 'available'
+        && item.plateNumber === updated.plateNumber
+        && (!updated.applicantId || item.operatorId === updated.applicantId || item.driverId === updated.applicantId)
+      ) || allFranchises.find(item => item.status !== 'available' && item.plateNumber === updated.plateNumber);
+      if (!existing) {
+        throw new Error('Renewal cannot be approved: the franchise slot for this unit was already revoked. Please file a new franchise application instead.');
+      }
+    }
+
+    if (!existing && updated.type === 'new') {
+      // Reuse a released slot first; only create a new slot while under the city limit
+      existing = allFranchises
+        .filter(item => item.status === 'available')
+        .sort((a, b) => new Date(a.slotReleasedAt || 0).getTime() - new Date(b.slotReleasedAt || 0).getTime())[0];
+      if (!existing && countOccupiedSlots(allFranchises) >= MAX_FRANCHISE_SLOTS) {
+        throw new Error(`No franchise slot available: Baliwag is limited to ${MAX_FRANCHISE_SLOTS.toLocaleString()} tricycle franchises and all slots are taken.`);
+      }
+    }
+
     const mtopNumber = existing?.mtopNumber || `MTOP-${new Date().getFullYear()}-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
     const effectiveStart = startDate || todayStr();
     const effectiveEnd = endDate || daysFromToday(365);
@@ -597,6 +624,7 @@ export async function updateApplicationStatusAsync(
       expiresAt: new Date(effectiveEnd).toISOString(),
       renewalDate: new Date(new Date(effectiveEnd).getTime() - 30 * 24 * 60 * 60 * 1000).toISOString(),
       qrCodeData: `BALIUAG-MTOP|${mtopNumber}|PLATE:${updated.plateNumber}|DRIVER:${updated.driverName || updated.applicantName}`,
+      slotReleasedAt: undefined,
     };
   }
 
@@ -795,7 +823,7 @@ export async function saveFranchiseAsync(franchise: Franchise, requireSupabaseSa
       expires_at: normalized.expiresAt,
       renewal_date: normalized.renewalDate,
       qr_code_data: normalized.qrCodeData,
-      slot_released_at: normalized.slotReleasedAt,
+      slot_released_at: normalized.slotReleasedAt ?? null,
       updated_at: new Date().toISOString(),
     });
 
@@ -1040,32 +1068,122 @@ export async function saveSMSNotificationAsync(notification: SMSNotification): P
  *  - expired / re-activated franchise status (based on the system date)
  *  - SMS reminders 30, 7 and 1 day(s) before expiration
  *  - SMS notice on the day the franchise expires or after expiration
- *  - releasing slots of franchises expired for more than a year
+ *  - 1 year after expiration: FINAL NOTICE SMS ("renew within 7 days or the slot is revoked")
+ *  - last-day SMS on the 7th day of the final notice
+ *  - after the 7 days: revoke the franchise, release the slot, and send a revocation SMS
+ *    (held while a submitted renewal application for the unit is still in process)
  */
 export async function processFranchiseLifecycleAsync(): Promise<{
   triggeredCount: number;
   triggeredMessages: string[];
 }> {
-  const [franchises, users, penalties] = await Promise.all([getFranchisesAsync(), getUsersAsync(), getPenaltiesAsync()]);
+  const [franchises, users, penalties, applications] = await Promise.all([
+    getFranchisesAsync(), getUsersAsync(), getPenaltiesAsync(), getApplicationsAsync(),
+  ]);
   const allNotifications = await getSMSNotificationsAsync();
   const triggeredMessages: string[] = [];
 
   // Each reminder has a unique title per franchise + window, so it is sent once only
-  const alreadySent = (userId: string, title: string) =>
-    allNotifications.some(item => item.userId === userId && item.title === title);
+  const findSent = (userId: string, title: string) =>
+    allNotifications.find(item => item.userId === userId && item.title === title);
+  const alreadySent = (userId: string, title: string) => Boolean(findSent(userId, title));
+
+  const formatDate = (value: string | Date) =>
+    new Date(value).toLocaleDateString('en-PH', { year: 'numeric', month: 'long', day: 'numeric' });
+
+  const send = async (
+    recipient: User,
+    title: string,
+    message: string,
+    type: SMSNotification['type'],
+  ) => {
+    await notifyUserAsync(recipient, title, message, type);
+    allNotifications.push({
+      id: crypto.randomUUID(), userId: recipient.id, recipientPhone: recipient.phone || '',
+      title, message, type, sentAt: nowISO(), read: false,
+    });
+    triggeredMessages.push(`${title} -> ${recipient.phone}`);
+  };
 
   for (const franchise of franchises) {
+    if (franchise.status === 'available') continue;
+
     const expiryValue = franchiseExpiryDate(franchise);
     if (!expiryValue || !Number.isFinite(new Date(expiryValue).getTime())) continue;
     const daysUntilExpiry = daysUntil(expiryValue);
-    const expiryLabel = new Date(expiryValue).toLocaleDateString('en-PH', { year: 'numeric', month: 'long', day: 'numeric' });
+    const expiredForDays = -daysUntilExpiry;
+    const expiryLabel = formatDate(expiryValue);
+
+    // The account that receives SMS is the operator (fallback: driver account or matched by name)
+    const recipient = users.find(account => account.id === franchise.operatorId)
+      || users.find(account => account.id === franchise.driverId)
+      || users.find(account => `${account.firstName} ${account.lastName}`.toLowerCase() === (franchise.operatorName || '').toLowerCase());
 
     // Date navigator moved back before expiry -> treat as active again
     if (franchise.status === 'expired' && daysUntilExpiry > 0) {
       await saveFranchiseAsync({ ...franchise, status: 'active' }, isSupabaseConfigured());
+      continue;
     }
 
-    if (franchise.status === 'expired' && daysUntilExpiry <= -365) {
+    // ---------- 1 year after expiration: final notice + revocation ----------
+    if (expiredForDays >= RENEWAL_GRACE_PERIOD_DAYS) {
+      if (franchise.status === 'active') {
+        await saveFranchiseAsync({ ...franchise, status: 'expired' }, isSupabaseConfigured());
+      }
+
+      const finalTitle = `Final Notice (${FINAL_NOTICE_DAYS}-day) – ${franchise.mtopNumber}`;
+      const finalNotice = recipient ? findSent(recipient.id, finalTitle) : undefined;
+      // Last day to renew; the franchise is revoked the day after
+      const deadline = renewalDeadline(franchise, finalNotice?.sentAt);
+      const daysToDeadline = daysUntil(deadline);
+
+      // A submitted (not draft) renewal for this unit holds the slot while it is processed
+      const renewalInProcess = applications.some(app =>
+        app.type === 'renewal'
+        && app.status !== 'draft'
+        && isActiveApplication(app)
+        && app.plateNumber === franchise.plateNumber
+      );
+
+      if (recipient && !finalNotice) {
+        // No final notice yet -> send it now; the 7 days start today
+        await send(
+          recipient,
+          finalTitle,
+          SMSTemplates.finalRevocationNotice(franchise.mtopNumber, franchise.plateNumber, formatDate(renewalDeadline(franchise, nowISO()))),
+          'revocation_notice',
+        );
+        continue;
+      }
+
+      if (daysToDeadline >= 0) {
+        // Still inside the 7-day window -> last-day reminder on the deadline itself
+        const lastDayTitle = `Revocation Last Day – ${franchise.mtopNumber}`;
+        if (recipient && daysToDeadline === 0 && !alreadySent(recipient.id, lastDayTitle)) {
+          await send(
+            recipient,
+            lastDayTitle,
+            SMSTemplates.revocationLastDay(franchise.mtopNumber, franchise.plateNumber, formatDate(deadline)),
+            'revocation_notice',
+          );
+        }
+        continue;
+      }
+
+      if (renewalInProcess) continue;
+
+      // 7 days are over -> revoke and release the slot
+      if (recipient) {
+        const revokedTitle = `Franchise Revoked – ${franchise.mtopNumber}`;
+        if (!alreadySent(recipient.id, revokedTitle)) {
+          await send(
+            recipient,
+            revokedTitle,
+            SMSTemplates.franchiseRevoked(franchise.mtopNumber, franchise.plateNumber),
+            'revocation_notice',
+          );
+        }
+      }
       await saveFranchiseAsync({
         ...franchise,
         status: 'available',
@@ -1078,12 +1196,7 @@ export async function processFranchiseLifecycleAsync(): Promise<{
       continue;
     }
 
-    // The account that receives SMS is the operator (fallback: driver account or matched by name)
-    const recipient = users.find(account => account.id === franchise.operatorId)
-      || users.find(account => account.id === franchise.driverId)
-      || users.find(account => `${account.firstName} ${account.lastName}`.toLowerCase() === (franchise.operatorName || '').toLowerCase());
-
-    // Exact expiration date (daysUntilExpiry === 0) or past expiration (daysUntilExpiry < 0)
+    // ---------- Expiration date or already expired (within the 1-year grace period) ----------
     if (daysUntilExpiry <= 0) {
       if (franchise.status === 'active') {
         await saveFranchiseAsync({ ...franchise, status: 'expired' }, isSupabaseConfigured());
@@ -1108,15 +1221,13 @@ export async function processFranchiseLifecycleAsync(): Promise<{
         const reminderTitle = `Expiry Reminder (1-day) – ${franchise.mtopNumber}`;
         if (!alreadySent(recipient.id, reminderTitle)) {
           const remMsg = SMSTemplates.renewalReminder(franchise.mtopNumber, franchise.plateNumber, expiryLabel, Math.max(0, daysUntilExpiry));
-          await notifyUserAsync(recipient, reminderTitle, remMsg, 'renewal_reminder');
-          triggeredMessages.push(`${reminderTitle} -> ${recipient.phone}`);
+          await send(recipient, reminderTitle, remMsg, 'renewal_reminder');
         }
 
         const expiredTitle = `Franchise Expired – ${franchise.mtopNumber}`;
         if (!alreadySent(recipient.id, expiredTitle)) {
           const expMsg = SMSTemplates.franchiseExpired(franchise.mtopNumber, franchise.plateNumber, expiryLabel);
-          await notifyUserAsync(recipient, expiredTitle, expMsg, 'expiration');
-          triggeredMessages.push(`${expiredTitle} -> ${recipient.phone}`);
+          await send(recipient, expiredTitle, expMsg, 'expiration');
         }
       }
       continue;
@@ -1131,13 +1242,7 @@ export async function processFranchiseLifecycleAsync(): Promise<{
     if (alreadySent(recipient.id, title)) continue;
 
     const msg = SMSTemplates.renewalReminder(franchise.mtopNumber, franchise.plateNumber, expiryLabel, daysUntilExpiry);
-    await notifyUserAsync(
-      recipient,
-      title,
-      msg,
-      'renewal_reminder'
-    );
-    triggeredMessages.push(`${title} -> ${recipient.phone}`);
+    await send(recipient, title, msg, 'renewal_reminder');
   }
 
   return {

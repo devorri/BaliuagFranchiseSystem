@@ -5,6 +5,7 @@ import type { Application, Franchise } from '../../types';
 import { FRANCHISE_FEES } from '../../services/fees';
 import {
   feeForAddress, canRenewFranchise, franchiseExpiryDate, isActiveApplication, RENEWAL_WINDOW_DAYS,
+  isInFinalNotice, finalNoticeDate, renewalDeadline, FINAL_NOTICE_DAYS,
 } from '../../services/applicationRules';
 import { daysUntil, CLOCK_CHANGED_EVENT } from '../../services/clock';
 import { RefreshCw, ArrowRight, ShieldCheck, AlertCircle, FilePlus, Lock, Clock } from 'lucide-react';
@@ -59,6 +60,13 @@ export function FranchiseRenewal() {
           You will receive SMS reminders 30, 7 and 1 day(s) before expiration.
         </p>
 
+        <div style={{ padding: '0.9rem 1.1rem', background: 'rgba(239, 68, 68, 0.08)', border: '1px solid rgba(239, 68, 68, 0.3)', borderRadius: '8px', color: '#fca5a5', fontSize: '0.88rem', marginBottom: '1.25rem', display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+          <AlertCircle size={20} style={{ flexShrink: 0 }} />
+          <span>
+            <strong>Slot revocation:</strong> Baliwag has a limited number of tricycle franchises. If your franchise stays expired for <strong>1 year</strong>, you will get a final SMS notice and have <strong>{FINAL_NOTICE_DAYS} days</strong> to renew and pay. After that, the franchise is revoked and the slot is given to another applicant.
+          </span>
+        </div>
+
         <div style={{ padding: '0.9rem 1.1rem', background: 'rgba(56, 189, 248, 0.1)', border: '1px solid rgba(56, 189, 248, 0.3)', borderRadius: '8px', color: '#38bdf8', fontSize: '0.88rem', marginBottom: '2rem', display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
           <ShieldCheck size={20} style={{ flexShrink: 0 }} />
           <span>
@@ -105,6 +113,9 @@ export function FranchiseRenewal() {
               const renewable = canRenewFranchise(f);
               const hasPendingForUnit = applications.some(app => isActiveApplication(app) && app.plateNumber === f.plateNumber);
               const blocked = !renewable || Boolean(pendingApplication);
+              const finalNotice = isInFinalNotice(f);
+              const deadline = renewalDeadline(f);
+              const daysToDeadline = Math.max(0, daysUntil(deadline));
 
               return (
                 <div key={f.id} className="glass-panel" style={{ padding: '1.5rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
@@ -126,6 +137,19 @@ export function FranchiseRenewal() {
                       Expiration Date: <strong>{new Date(expiry).toLocaleDateString()}</strong>
                       {isExpired && ` (Subject to ₱${FRANCHISE_FEES.expiredFranchisePenalty} expired penalty fee)`}
                     </p>
+
+                    {isExpired && !finalNotice && (
+                      <p style={{ fontSize: '0.78rem', color: '#fbbf24', margin: '0.3rem 0 0' }}>
+                        Renew before <strong>{finalNoticeDate(f).toLocaleDateString()}</strong> to avoid the final revocation notice.
+                      </p>
+                    )}
+
+                    {finalNotice && (
+                      <p style={{ fontSize: '0.8rem', color: '#fecaca', background: 'rgba(239, 68, 68, 0.15)', border: '1px solid rgba(239, 68, 68, 0.45)', borderRadius: '6px', padding: '0.45rem 0.65rem', margin: '0.5rem 0 0', fontWeight: 600 }}>
+                        FINAL NOTICE: Renew and pay until <strong>{deadline.toLocaleDateString()}</strong>
+                        {daysToDeadline > 0 ? ` (${daysToDeadline} day(s) left)` : ' (LAST DAY)'} or this franchise will be revoked.
+                      </p>
+                    )}
                   </div>
 
                   <div style={{ textAlign: 'right' }}>

@@ -73,8 +73,62 @@ export const RENEWAL_WINDOW_DAYS = 0;
 /** Days before expiration when SMS reminders are sent. */
 export const EXPIRY_REMINDER_DAYS = [30, 7, 1];
 
+/**
+ * Baliwag only allows a limited number of tricycle franchises (slots).
+ * New franchises cannot be granted once every slot is taken.
+ */
+export const MAX_FRANCHISE_SLOTS = 5000;
+
+/** How long (in days) an expired franchise keeps its slot before the final notice. */
+export const RENEWAL_GRACE_PERIOD_DAYS = 365;
+
+/** Days given after the final SMS notice before the slot is revoked. */
+export const FINAL_NOTICE_DAYS = 7;
+
 export function franchiseExpiryDate(franchise: Pick<Franchise, 'expiresAt' | 'endDate'>): string {
   return franchise.endDate || franchise.expiresAt;
+}
+
+/** Days since the franchise expired (0 or less = not yet expired). */
+export function daysSinceExpiry(franchise: Pick<Franchise, 'expiresAt' | 'endDate'>): number {
+  return -daysUntil(franchiseExpiryDate(franchise));
+}
+
+function addDays(dateValue: string | Date, days: number): Date {
+  const date = new Date(dateValue);
+  date.setDate(date.getDate() + days);
+  return date;
+}
+
+/** Date the final "renew within 7 days" SMS is sent (1 year after expiration). */
+export function finalNoticeDate(franchise: Pick<Franchise, 'expiresAt' | 'endDate'>): Date {
+  return addDays(franchiseExpiryDate(franchise), RENEWAL_GRACE_PERIOD_DAYS);
+}
+
+/**
+ * Last day the operator can still renew/pay after the final notice (final notice date + 7 days).
+ * The franchise is revoked the day after this date.
+ * If the notice was sent late (e.g. system was offline), the 7 days count from when it was actually sent.
+ */
+export function renewalDeadline(
+  franchise: Pick<Franchise, 'expiresAt' | 'endDate'>,
+  finalNoticeSentAt?: string,
+): Date {
+  const scheduled = addDays(finalNoticeDate(franchise), FINAL_NOTICE_DAYS);
+  if (!finalNoticeSentAt) return scheduled;
+  const fromNotice = addDays(finalNoticeSentAt, FINAL_NOTICE_DAYS);
+  return fromNotice > scheduled ? fromNotice : scheduled;
+}
+
+/** True once the franchise is inside the 7-day final notice window (or past it). */
+export function isInFinalNotice(franchise: Pick<Franchise, 'expiresAt' | 'endDate' | 'status'>): boolean {
+  if (franchise.status === 'available') return false;
+  return daysSinceExpiry(franchise) >= RENEWAL_GRACE_PERIOD_DAYS;
+}
+
+/** Franchises that still hold a slot (everything except released/available slots). */
+export function countOccupiedSlots(franchises: Pick<Franchise, 'status'>[]): number {
+  return franchises.filter(item => item.status !== 'available').length;
 }
 
 export function isFranchiseExpired(franchise: Pick<Franchise, 'expiresAt' | 'endDate' | 'status'>): boolean {

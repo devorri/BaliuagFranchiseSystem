@@ -175,6 +175,18 @@ export const SMSTemplates = {
   franchiseExpired: (mtopNumber: string, plateNumber: string, expiryDate: string) =>
     `BALIUAG CITY: Your MTOP franchise ${mtopNumber} (Plate ${plateNumber}) EXPIRED on ${expiryDate}. Please file your renewal on the portal to avoid further penalties. - City of Baliwag`,
 
+  /** Final Notice — 1 year after expiration, 7 days left before the slot is revoked */
+  finalRevocationNotice: (mtopNumber: string, plateNumber: string, deadline: string) =>
+    `BALIUAG CITY FINAL NOTICE: Your MTOP franchise ${mtopNumber} (Plate ${plateNumber}) has been expired for 1 year. Renew and pay within 7 days (until ${deadline}) or your franchise slot will be REVOKED and given to another applicant. - City of Baliwag`,
+
+  /** Last day before revocation */
+  revocationLastDay: (mtopNumber: string, plateNumber: string, deadline: string) =>
+    `BALIUAG CITY: LAST DAY - Your MTOP franchise ${mtopNumber} (Plate ${plateNumber}) will be REVOKED after ${deadline} if not renewed and paid. - City of Baliwag`,
+
+  /** Franchise slot revoked */
+  franchiseRevoked: (mtopNumber: string, plateNumber: string) =>
+    `BALIUAG CITY: Your MTOP franchise ${mtopNumber} (Plate ${plateNumber}) has been REVOKED for non-renewal and the slot was released. Visit the BTTMO Office for concerns. - City of Baliwag`,
+
   /** Inspection Passed */
   inspectionPassed: (plateNumber: string) =>
     `BALIUAG CITY: Your vehicle (${plateNumber}) has PASSED physical stenciling inspection. Please proceed to payment at the City Treasurer's Office. - BTTMO`,

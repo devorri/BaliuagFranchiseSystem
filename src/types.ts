@@ -222,7 +222,7 @@ export interface SMSNotification {
   recipientPhone: string;
   title: string;
   message: string;
-  type: 'renewal_reminder' | 'expiration' | 'penalty_alert' | 'status_update' | 'toda_approval';
+  type: 'renewal_reminder' | 'expiration' | 'penalty_alert' | 'status_update' | 'toda_approval' | 'revocation_notice';
   sentAt: string;
   read: boolean;
 }

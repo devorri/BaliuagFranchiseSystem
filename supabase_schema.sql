@@ -424,7 +424,7 @@ VALUES
 ('Mga Kinakailangang Dokumento sa Pagpaparehistro', 'guideline', '1. Valid Driver''s License (Professional) 2. Latest LTO Official Receipt & Certificate of Registration (OR/CR) 3. Barangay Clearance mula sa nasasakupang barangay 4. TODA Certificate of Endorsement 5. 2x2 ID Picture.', true, CURRENT_DATE),
 ('Direktoryo ng mga Akreditadong TODA sa Baliuag', 'toda_info', 'Kasalukuyang may 12 rehistradong TODA sa Baliuag City kabilang ang Poblacion TODA, Subic TODA, Concepcion TODA, Tibag TODA, Tarcan TODA, at San Jose TODA.', true, CURRENT_DATE);
 
--- Automated expiry, one-month reminders, and one-year unrenewed slot release.
+-- Automated expiry, one-month reminders, and slot release (1 year expired + 7-day final notice).
 CREATE OR REPLACE FUNCTION public.process_franchise_lifecycle()
 RETURNS void
 LANGUAGE plpgsql
@@ -453,16 +453,30 @@ BEGIN
             AND n.message LIKE '%' || f.mtop_number || '%'
       );
 
-    UPDATE public.franchises
+    -- Slot revocation: 1 year after expiration the app sends a FINAL NOTICE SMS
+    -- ("Final Notice (7-day) – <MTOP>"). The slot is only released once that notice
+    -- was sent more than 7 days ago and no submitted renewal for the unit is in process.
+    UPDATE public.franchises f
     SET status = 'available',
         operator_id = NULL,
         operator_name = 'Available for reassignment',
         driver_id = NULL,
         driver_name = 'Available slot',
-        slot_released_at = COALESCE(slot_released_at, NOW()),
+        slot_released_at = COALESCE(f.slot_released_at, NOW()),
         updated_at = NOW()
-    WHERE status = 'expired'
-      AND expires_at::date <= CURRENT_DATE - INTERVAL '1 year';
+    WHERE f.status = 'expired'
+      AND COALESCE(f.end_date, f.expires_at::date) <= CURRENT_DATE - INTERVAL '1 year 8 days'
+      AND EXISTS (
+          SELECT 1 FROM public.sms_notifications n
+          WHERE n.title = 'Final Notice (7-day) – ' || f.mtop_number
+            AND n.sent_at::date < CURRENT_DATE - 7
+      )
+      AND NOT EXISTS (
+          SELECT 1 FROM public.applications a
+          WHERE a.type = 'renewal'
+            AND a.plate_number = f.plate_number
+            AND a.status NOT IN ('draft', 'approved', 'rejected')
+      );
 END;
 $$;
 

@@ -4,6 +4,7 @@ import * as supabaseService from '../../services/supabaseService';
 import { daysFromToday, isSimulated, now, setSystemDate, todayStr } from '../../services/clock';
 import { useToast } from '../ui/Toast';
 import type { Franchise } from '../../types';
+import { RENEWAL_GRACE_PERIOD_DAYS, FINAL_NOTICE_DAYS } from '../../services/applicationRules';
 
 /**
  * Date Navigator — moves the system date (not the PC clock) so the panel can
@@ -114,7 +115,7 @@ export function DateNavigator() {
             <button type="button" onClick={() => setOpen(false)} style={{ background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer', fontSize: '0.85rem' }}>✕</button>
           </div>
           <span style={{ color: '#94a3b8', fontSize: '0.75rem', lineHeight: 1.4 }}>
-            Change the system date to simulate approaching or reaching a franchise's expiration date. SMS notifications are sent <strong>30, 7, and 1 day(s)</strong> before expiration and on the <strong>expiration date</strong> (which also unlocks Franchise Renewal).
+            Change the system date to simulate approaching or reaching a franchise's expiration date. SMS notifications are sent <strong>30, 7, and 1 day(s)</strong> before expiration and on the <strong>expiration date</strong> (which also unlocks Franchise Renewal). <strong>1 year</strong> after expiration a final notice is sent, and the franchise is revoked if not renewed within <strong>7 days</strong>.
           </span>
 
           <input
@@ -177,6 +178,25 @@ export function DateNavigator() {
                   style={{ gridColumn: '1 / -1', padding: '0.4rem 0.5rem', fontSize: '0.74rem', color: '#f87171', borderColor: 'rgba(239, 68, 68, 0.45)', background: 'rgba(239, 68, 68, 0.12)', fontWeight: 700 }}
                 >
                   Expired Date ({offsetDateStr(primaryExpiry, 1)}) — Trigger SMS & Unlock Renewal
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void apply(offsetDateStr(primaryExpiry, RENEWAL_GRACE_PERIOD_DAYS))}
+                  className="btn-glass"
+                  style={{ padding: '0.35rem 0.45rem', fontSize: '0.72rem', color: '#fbbf24', borderColor: 'rgba(245, 158, 11, 0.4)' }}
+                >
+                  1 Year Expired — Final Notice ({offsetDateStr(primaryExpiry, RENEWAL_GRACE_PERIOD_DAYS)})
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void apply(offsetDateStr(primaryExpiry, RENEWAL_GRACE_PERIOD_DAYS + FINAL_NOTICE_DAYS + 1))}
+                  title="Click the Final Notice button first — the 7 days count from when the final SMS was sent"
+                  className="btn-glass"
+                  style={{ padding: '0.35rem 0.45rem', fontSize: '0.72rem', color: '#f87171', borderColor: 'rgba(239, 68, 68, 0.45)' }}
+                >
+                  After 7 Days — Revoke Slot ({offsetDateStr(primaryExpiry, RENEWAL_GRACE_PERIOD_DAYS + FINAL_NOTICE_DAYS + 1)})
                 </button>
               </div>
             </div>

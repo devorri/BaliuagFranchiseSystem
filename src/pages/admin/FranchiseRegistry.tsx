@@ -4,12 +4,15 @@ import * as supabaseService from '../../services/supabaseService';
 import type { Franchise, FranchiseStatus, User } from '../../types';
 import { Search, UserCheck, ChevronDown, ChevronUp } from 'lucide-react';
 import { PaginationBar } from '../../components/ui/PaginationBar';
+import {
+  MAX_FRANCHISE_SLOTS, countOccupiedSlots, finalNoticeDate, renewalDeadline, isInFinalNotice,
+} from '../../services/applicationRules';
 
 export function FranchiseRegistry() {
   const [franchises, setFranchises] = useState<Franchise[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
-  const [filterStatus, setFilterStatus] = useState<'all' | FranchiseStatus>('all');
+  const [filterStatus, setFilterStatus] = useState<'all' | 'final_notice' | FranchiseStatus>('all');
   const [selectedOperators, setSelectedOperators] = useState<Record<string, string>>({});
   const [selectedDrivers, setSelectedDrivers] = useState<Record<string, string>>({});
   const [savingSlotId, setSavingSlotId] = useState<string | null>(null);
@@ -64,9 +67,14 @@ export function FranchiseRegistry() {
       f.plateNumber.toLowerCase().includes(searchTerm.toLowerCase()) ||
       f.todaName.toLowerCase().includes(searchTerm.toLowerCase());
 
-    const matchesStatus = filterStatus === 'all' || f.status === filterStatus;
+    const matchesStatus = filterStatus === 'all'
+      || (filterStatus === 'final_notice' ? isInFinalNotice(f) : f.status === filterStatus);
     return matchesSearch && matchesStatus;
   }).sort((a, b) => new Date(b.issuedAt || b.startDate || 0).getTime() - new Date(a.issuedAt || a.startDate || 0).getTime());
+
+  const occupiedSlots = countOccupiedSlots(franchises);
+  const finalNoticeCount = franchises.filter(isInFinalNotice).length;
+  const shortDate = (value: Date) => value.toLocaleDateString();
 
   return (
     <div className="animate-fade-in" style={{ display: 'flex', flexDirection: 'column', gap: '2rem' }}>
@@ -100,14 +108,40 @@ export function FranchiseRegistry() {
             className="glass-input glass-select"
             style={{ width: '200px' }}
             value={filterStatus}
-            onChange={e => { setFilterStatus(e.target.value as 'all' | FranchiseStatus); setCurrentPage(1); }}
+            onChange={e => { setFilterStatus(e.target.value as 'all' | 'final_notice' | FranchiseStatus); setCurrentPage(1); }}
           >
             <option value="all">All Franchise Statuses</option>
             <option value="active">Active Franchises Only</option>
             <option value="expired">Expired Franchises Only</option>
+            <option value="final_notice">Final Notice (7-day Revocation)</option>
             <option value="available">Available Slots</option>
           </select>
         </div>
+
+        {/* City franchise slot limit */}
+        <div style={{ display: 'flex', gap: '1rem', marginTop: '1.25rem', flexWrap: 'wrap' }}>
+          <div className="glass-panel" style={{ padding: '0.85rem 1.1rem', flex: 1, minWidth: '200px' }}>
+            <div style={{ fontSize: '0.75rem', color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.04em' }}>Slots Used</div>
+            <div style={{ fontSize: '1.35rem', fontWeight: 800, color: occupiedSlots >= MAX_FRANCHISE_SLOTS ? '#fb7185' : '#ffffff' }}>
+              {occupiedSlots.toLocaleString()} / {MAX_FRANCHISE_SLOTS.toLocaleString()}
+            </div>
+          </div>
+          <div className="glass-panel" style={{ padding: '0.85rem 1.1rem', flex: 1, minWidth: '200px' }}>
+            <div style={{ fontSize: '0.75rem', color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.04em' }}>Open Slots</div>
+            <div style={{ fontSize: '1.35rem', fontWeight: 800, color: '#38bdf8' }}>
+              {Math.max(0, MAX_FRANCHISE_SLOTS - occupiedSlots).toLocaleString()}
+            </div>
+          </div>
+          <div className="glass-panel" style={{ padding: '0.85rem 1.1rem', flex: 1, minWidth: '200px' }}>
+            <div style={{ fontSize: '0.75rem', color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.04em' }}>On Final Notice</div>
+            <div style={{ fontSize: '1.35rem', fontWeight: 800, color: finalNoticeCount > 0 ? '#fbbf24' : '#ffffff' }}>
+              {finalNoticeCount.toLocaleString()}
+            </div>
+          </div>
+        </div>
+        <p style={{ color: '#94a3b8', fontSize: '0.8rem', marginTop: '0.75rem', lineHeight: 1.5 }}>
+          Policy: an expired franchise keeps its slot for 1 year. After 1 year, a final SMS notice gives the operator 7 days to renew and pay; otherwise the franchise is revoked and the slot is released.
+        </p>
       </div>
 
       {error && <p role="alert" style={{ color: '#f87171' }}>{error}</p>}
@@ -169,6 +203,13 @@ export function FranchiseRegistry() {
                         <td style={{ fontSize: '0.82rem', color: '#cbd5e1' }}>{new Date(f.issuedAt).toLocaleDateString()}</td>
                         <td style={{ fontSize: '0.82rem', color: f.status === 'expired' ? '#fb7185' : '#cbd5e1', fontWeight: f.status === 'expired' ? 700 : 400 }}>
                           {new Date(f.expiresAt).toLocaleDateString()}
+                          {f.status === 'expired' && (
+                            <span style={{ display: 'block', fontSize: '0.72rem', fontWeight: 600, color: isInFinalNotice(f) ? '#fbbf24' : '#94a3b8', marginTop: '0.2rem' }}>
+                              {isInFinalNotice(f)
+                                ? `Final notice — revoked after ${shortDate(renewalDeadline(f))}`
+                                : `Final notice on ${shortDate(finalNoticeDate(f))}`}
+                            </span>
+                          )}
                         </td>
                         <td><span className={`pill-badge ${f.status === 'active' ? 'pill-emerald' : f.status === 'available' ? 'pill-cyan' : 'pill-rose'}`}>{f.status.toUpperCase()}</span></td>
                         <td>

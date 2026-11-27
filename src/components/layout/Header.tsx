@@ -149,12 +149,12 @@ export function Header() {
                     <div key={n.id} style={{
                       padding: '0.9rem 1rem',
                       borderRadius: '12px',
-                      background: n.type === 'expiration'
+                      background: (n.type === 'expiration' || n.type === 'revocation_notice')
                         ? 'rgba(52, 16, 20, 0.96)'
                         : n.type === 'renewal_reminder'
                         ? 'rgba(48, 32, 10, 0.96)'
                         : 'rgba(13, 35, 26, 0.96)',
-                      border: `1px solid ${n.type === 'expiration' ? 'rgba(239, 68, 68, 0.5)' : n.type === 'renewal_reminder' ? 'rgba(245, 158, 11, 0.5)' : 'rgba(56, 189, 248, 0.35)'}`,
+                      border: `1px solid ${(n.type === 'expiration' || n.type === 'revocation_notice') ? 'rgba(239, 68, 68, 0.5)' : n.type === 'renewal_reminder' ? 'rgba(245, 158, 11, 0.5)' : 'rgba(56, 189, 248, 0.35)'}`,
                       boxShadow: '0 4px 14px rgba(0, 0, 0, 0.4)',
                     }}>
                       <div style={{ fontWeight: 800, fontSize: '0.88rem', color: '#ffffff', marginBottom: '0.3rem' }}>
